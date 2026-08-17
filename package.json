@@ -1,0 +1,15 @@
+{
+  "name": "polls-compose-app",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "A poll/voting API demonstrating a real multi-container Docker Compose setup: Express app + Postgres, with health-gated startup ordering",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "pg": "^8.12.0"
+  }
+}

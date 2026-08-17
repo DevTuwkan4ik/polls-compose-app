@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  compose-e2e:
+    runs-on: ubuntu-latest
+    needs: unit-tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and start the stack
+        run: docker compose up -d --build
+
+      - name: Wait for the app to become healthy
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:3000/health; then
+              echo "app is healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "app never became healthy" >&2
+          docker compose logs
+          exit 1
+
+      - name: Exercise the real API against the real Postgres container
+        run: |
+          set -e
+
+          created=$(curl -sf -X POST http://localhost:3000/polls \
+            -H 'content-type: application/json' \
+            -d '{"question":"Tabs or spaces?","options":["Tabs","Spaces"]}')
+          echo "created: $created"
+
+          poll_id=$(echo "$created" | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")
+          option_id=$(echo "$created" | python3 -c "import json,sys; print(json.load(sys.stdin)['options'][0]['id'])")
+
+          curl -sf -X POST "http://localhost:3000/polls/$poll_id/vote" \
+            -H 'content-type: application/json' \
+            -d "{\"optionId\": $option_id}" > /dev/null
+
+          result=$(curl -sf "http://localhost:3000/polls/$poll_id")
+          echo "after vote: $result"
+
+          echo "$result" | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          assert data['options'][0]['votes'] == 1, data
+          print('vote count verified')
+          "
+
+          # 404 on a poll that was never created, and 400 on a malformed vote.
+          missing_status=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/polls/999999)
+          test "$missing_status" = "404"
+
+          bad_vote_status=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:3000/polls/$poll_id/vote" \
+            -H 'content-type: application/json' -d '{}')
+          test "$bad_vote_status" = "400"
+
+      - name: Restart the app container and confirm votes persisted
+        run: |
+          docker compose restart app
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:3000/health; then break; fi
+            sleep 2
+          done
+          curl -sf http://localhost:3000/polls/1 | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          assert data['options'][0]['votes'] == 1, data
+          print('vote survived an app container restart')
+          "
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
